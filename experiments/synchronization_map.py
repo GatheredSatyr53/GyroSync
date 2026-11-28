@@ -1,5 +1,6 @@
 import argparse
-from math import tau
+from collections import Counter
+from math import isfinite, tau
 from pathlib import Path
 
 from matplotlib import colormaps
@@ -9,6 +10,7 @@ import numpy as np
 
 from analysis.rotation_number import attracting_lock, rotation_number
 from models.biharmonic import BiharmonicModel
+from operators.fourier_flow import DEFAULT_QUADRATURE_TOLERANCE, square_wave_map as fourier_map
 from operators.integral_flow import square_wave_map
 
 
@@ -25,6 +27,11 @@ def main() -> None:
     parser.add_argument("--periods", type=int, default=60, help="Measured periods after transient")
     parser.add_argument("--transient", type=int, default=80, help="Discarded periods")
     parser.add_argument("--q-max", type=int, default=8, help="Largest cycle length to check")
+    parser.add_argument("--flow", choices=("integral", "fourier"), default="integral")
+    parser.add_argument("--order", type=int, help="Override adaptive selection with a fixed Fourier order")
+    parser.add_argument("--max-order", type=int, default=128, help="Largest adaptive Fourier order")
+    parser.add_argument("--phase-tol", type=float, help="Inverse tolerance in rad (adaptive default: 1e-12)")
+    parser.add_argument("--quad-tol", type=float, default=DEFAULT_QUADRATURE_TOLERANCE)
     parser.add_argument("--output", type=Path, default=Path("synchronization_map.png"))
     args = parser.parse_args()
     if not args.omega_min < args.omega_max or not args.coupling_max > 0:
@@ -33,19 +40,32 @@ def main() -> None:
         parser.error("Use at least two samples on each axis")
     if min(args.periods, args.q_max) < 1 or args.transient < 0:
         parser.error("Use positive --periods and --q-max and nonnegative --transient")
+    if args.max_order < 1 or (args.order is not None and args.order < 1):
+        parser.error("Fourier orders must be positive")
+    tolerances = [args.quad_tol] if args.phase_tol is None else [args.quad_tol, args.phase_tol]
+    if any(not isfinite(value) or value <= 0 for value in tolerances):
+        parser.error("Fourier tolerances must be positive and finite")
 
     detunings = np.linspace(args.omega_min, args.omega_max, args.omega_points)
     couplings = np.linspace(0, args.coupling_max, args.coupling_points)
     shape = (len(couplings), len(detunings))
     rotations = np.empty(shape)
     lock_periods = np.full(shape, np.nan)
+    fallback_counts = Counter()
 
     for row, coupling in enumerate(couplings):
         for column, detuning in enumerate(detunings):
             model = BiharmonicModel(
                 tau * detuning, tau * args.drive, tau * coupling, args.period, tau * args.second,
             )
-            advance = square_wave_map(model.drifts, model.omega_l, model.omega_2, model.period)
+            if args.flow == "fourier":
+                advance = fourier_map(
+                    model.drifts, model.omega_l, model.omega_2, model.period, args.order,
+                    phase_tolerance=args.phase_tol, quadrature_tolerance=args.quad_tol,
+                    max_order=args.max_order, fallback_counts=fallback_counts,
+                )
+            else:
+                advance = square_wave_map(model.drifts, model.omega_l, model.omega_2, model.period)
             result = rotation_number(advance, args.periods, args.transient)
             rotations[row, column] = result.rho
             lock = attracting_lock(advance, result, args.q_max)
@@ -71,6 +91,10 @@ def main() -> None:
         axis.set_ylabel("First harmonic, Hz")
     fig.savefig(args.output, dpi=150)
     print(f"Detected locks at {np.count_nonzero(np.isfinite(lock_periods))}/{rotations.size} points")
+    if args.flow == "fourier":
+        print(f"IntegralFlow fallbacks: {fallback_counts.total()}/{2 * rotations.size} half-period setups")
+        for reason, count in fallback_counts.most_common():
+            print(f"  {reason}: {count}")
     print(f"Saved {args.output}")
 
 

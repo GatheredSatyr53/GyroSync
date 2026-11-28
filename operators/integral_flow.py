@@ -12,6 +12,23 @@ from models.biharmonic import biharmonic_rhs
 _PHASE_TOL = 2e-13
 
 
+def velocity_extrema(b: float, c: float) -> tuple[float, ...]:
+    """Return the interior stationary phases of the biharmonic velocity."""
+    if c == 0:
+        cosines = (0.0,)
+    else:
+        discriminant = hypot(b, c * (32 ** 0.5))
+        numerator = -0.5 * (b + copysign(discriminant, b))
+        cosines = (numerator / (4 * c), -2 * c / numerator)
+
+    phases = set()
+    for cosine in cosines:
+        if -1 < cosine < 1:
+            phase = acos(cosine)
+            phases.update((phase, tau - phase))
+    return tuple(sorted(phases))
+
+
 class IntegralFlow:
     """Autonomous flow of a - b sin(phi) - c sin(2 phi) on the lifted circle."""
 
@@ -28,7 +45,7 @@ class IntegralFlow:
         self._a, self._b, self._c = (
             coefficient / self._scale for coefficient in (a, b, c)
         )
-        extrema = self._extrema()
+        extrema = velocity_extrema(self._b, self._c)
         self.equilibria = self._find_equilibria(extrema)
         if not self.equilibria:
             self._speed_bound = abs(self._a) + abs(self._b) + abs(self._c)
@@ -41,22 +58,6 @@ class IntegralFlow:
 
     def _velocity(self, phi: float) -> float:
         return biharmonic_rhs(phi, self._a, self._b, self._c)
-
-    def _extrema(self) -> tuple[float, ...]:
-        # The only possible tangencies occur at 4c cos²(phi) + b cos(phi) - 2c = 0.
-        if self._c == 0:
-            cosines = (0.0,)
-        else:
-            discriminant = hypot(self._b, self._c * (32 ** 0.5))
-            numerator = -0.5 * (self._b + copysign(discriminant, self._b))
-            cosines = (numerator / (4 * self._c), -2 * self._c / numerator)
-
-        phases = set()
-        for cosine in cosines:
-            if -1 < cosine < 1:
-                phase = acos(cosine)
-                phases.update((phase, tau - phase))
-        return tuple(sorted(phases))
 
     def _find_equilibria(self, extrema: tuple[float, ...]) -> tuple[float, ...]:
         phases = (0.0, *extrema, tau)
