@@ -2,69 +2,17 @@ import argparse
 from collections import Counter
 from collections.abc import Callable
 from fractions import Fraction
-from functools import lru_cache
 from math import isfinite, tau
 from statistics import median
 from time import perf_counter
 
 import numpy as np
-from scipy.optimize import brentq, minimize_scalar
 
+from analysis.locking_edges import locking_edges
 from analysis.rotation_number import rotation_number
 from models.biharmonic import BiharmonicModel
-from operators.fourier_flow import DEFAULT_QUADRATURE_TOLERANCE, FourierFlow
+from operators.fourier_flow import COEFFICIENT_METHODS, DEFAULT_QUADRATURE_TOLERANCE, FourierFlow
 from operators.integral_flow import IntegralFlow
-
-
-def return_extrema(
-    advance: Callable[[float], float], lock: Fraction, samples: int,
-) -> tuple[float, float]:
-    """Find extrema of the lifted q-return displacement relative to p turns."""
-    def residual(phase: float) -> float:
-        end = phase
-        for _ in range(lock.denominator):
-            end = advance(end)
-        return end - phase - lock.numerator * tau
-
-    spacing = tau / samples
-    values = np.array([residual(i * spacing) for i in range(samples)])
-    extrema = []
-    for sign in (1, -1):
-        objective = sign * values
-        best = min(objective)
-        if np.ptp(objective) > 1e-12:
-            for i in range(samples):
-                left, middle, right = objective[i - 1], objective[i], objective[(i + 1) % samples]
-                if middle <= min(left, right) and middle < max(left, right):
-                    result = minimize_scalar(
-                        lambda phase: sign * residual(phase),
-                        bounds=((i - 1) * spacing, (i + 1) * spacing),
-                        method="bounded", options={"xatol": 1e-9},
-                    )
-                    best = min(best, result.fun)
-        extrema.append(sign * best)
-    return tuple(extrema)
-
-
-def locking_edges(
-    make_map: Callable[[float], Callable[[float], float]],
-    lock: Fraction, period: float, span: float, samples: int, tolerance: float,
-) -> tuple[float | None, float | None]:
-    center = float(lock) / period
-    left, right = center - span, center + span
-
-    @lru_cache(maxsize=None)
-    def extrema(detuning: float) -> tuple[float, float]:
-        return return_extrema(make_map(detuning), lock, samples)
-
-    edges = []
-    for i in (1, 0):
-        lower, upper = extrema(left)[i], extrema(right)[i]
-        if lower <= 0 <= upper:
-            edges.append(brentq(lambda detuning: extrema(detuning)[i], left, right, xtol=tolerance))
-        else:
-            edges.append(None)
-    return tuple(edges)
 
 
 def main() -> None:
@@ -73,7 +21,8 @@ def main() -> None:
     parser.add_argument("--adaptive", action="store_true", help="Also benchmark adaptive Fourier order")
     parser.add_argument("--max-order", type=int, default=128, help="Largest adaptive Fourier order")
     parser.add_argument("--phase-tol", type=float, help="Inverse tolerance in rad (adaptive default: 1e-12)")
-    parser.add_argument("--quad-tol", type=float, default=DEFAULT_QUADRATURE_TOLERANCE)
+    parser.add_argument("--coefficient-method", choices=COEFFICIENT_METHODS, default="quadrature")
+    parser.add_argument("--coefficient-tol", "--quad-tol", type=float, default=DEFAULT_QUADRATURE_TOLERANCE)
     parser.add_argument("--omegas", type=float, nargs="+", default=(0, 62, 123, 125, 187, 249, 253))
     parser.add_argument("--drive", type=float, default=6000.0, help="Drive amplitude in Hz")
     parser.add_argument("--coupling", type=float, default=300.0, help="First harmonic in Hz")
@@ -88,13 +37,14 @@ def main() -> None:
     args = parser.parse_args()
     if min(min(args.orders), args.max_order, args.periods) < 1 or args.transient < 0 or args.phase_points < 8:
         parser.error("Use positive orders and periods, a nonnegative transient and at least eight phases")
-    tolerances = [args.quad_tol] if args.phase_tol is None else [args.quad_tol, args.phase_tol]
+    tolerances = [args.coefficient_tol] if args.phase_tol is None else [args.coefficient_tol, args.phase_tol]
     if not all(isfinite(x) and x > 0 for x in (args.period, args.lock_span, args.edge_tol, *tolerances)):
         parser.error("Use a positive finite drive period, search span and tolerances")
 
     half_period = args.period / 2
     phases = tuple(tau * i / args.phase_points for i in range(args.phase_points))
 
+    print(f"Fourier coefficients: {args.coefficient_method}")
     print("flow       step (us)   map setup (ms)    max phase (rad)     max |delta rho|    max edge (Hz)")
     fixed_and_adaptive_orders = (*args.orders, None) if args.adaptive else args.orders
     for run, order in enumerate((None, *fixed_and_adaptive_orders)):
@@ -112,7 +62,8 @@ def main() -> None:
                 first, second = (
                     FourierFlow(
                         a, model.omega_l, model.omega_2, order,
-                        phase_tolerance=args.phase_tol, quadrature_tolerance=args.quad_tol,
+                        phase_tolerance=args.phase_tol, coefficient_method=args.coefficient_method,
+                        coefficient_tolerance=args.coefficient_tol,
                         max_order=args.max_order,
                     )
                     for a in model.drifts

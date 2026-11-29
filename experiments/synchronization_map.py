@@ -10,7 +10,8 @@ import numpy as np
 
 from analysis.rotation_number import attracting_lock, rotation_number
 from models.biharmonic import BiharmonicModel
-from operators.fourier_flow import DEFAULT_QUADRATURE_TOLERANCE, square_wave_map as fourier_map
+from operators.fourier_flow import COEFFICIENT_METHODS, DEFAULT_QUADRATURE_TOLERANCE
+from operators.fourier_flow import square_wave_map as fourier_map
 from operators.integral_flow import square_wave_map
 
 
@@ -31,7 +32,8 @@ def main() -> None:
     parser.add_argument("--order", type=int, help="Override adaptive selection with a fixed Fourier order")
     parser.add_argument("--max-order", type=int, default=128, help="Largest adaptive Fourier order")
     parser.add_argument("--phase-tol", type=float, help="Inverse tolerance in rad (adaptive default: 1e-12)")
-    parser.add_argument("--quad-tol", type=float, default=DEFAULT_QUADRATURE_TOLERANCE)
+    parser.add_argument("--coefficient-method", choices=COEFFICIENT_METHODS, default="quadrature")
+    parser.add_argument("--coefficient-tol", "--quad-tol", type=float, default=DEFAULT_QUADRATURE_TOLERANCE)
     parser.add_argument("--output", type=Path, default=Path("synchronization_map.png"))
     args = parser.parse_args()
     if not args.omega_min < args.omega_max or not args.coupling_max > 0:
@@ -42,7 +44,7 @@ def main() -> None:
         parser.error("Use positive --periods and --q-max and nonnegative --transient")
     if args.max_order < 1 or (args.order is not None and args.order < 1):
         parser.error("Fourier orders must be positive")
-    tolerances = [args.quad_tol] if args.phase_tol is None else [args.quad_tol, args.phase_tol]
+    tolerances = [args.coefficient_tol] if args.phase_tol is None else [args.coefficient_tol, args.phase_tol]
     if any(not isfinite(value) or value <= 0 for value in tolerances):
         parser.error("Fourier tolerances must be positive and finite")
 
@@ -61,7 +63,8 @@ def main() -> None:
             if args.flow == "fourier":
                 advance = fourier_map(
                     model.drifts, model.omega_l, model.omega_2, model.period, args.order,
-                    phase_tolerance=args.phase_tol, quadrature_tolerance=args.quad_tol,
+                    phase_tolerance=args.phase_tol, coefficient_method=args.coefficient_method,
+                    coefficient_tolerance=args.coefficient_tol,
                     max_order=args.max_order, fallback_counts=fallback_counts,
                 )
             else:
